@@ -12,13 +12,13 @@ When you're done, all **20 pgTAP tests** must pass.
 
 ## Prerequisites
 
-| Tool | Why | Check |
-|------|-----|-------|
-| PostgreSQL (v14+) | Runs the test database | `psql --version` |
-| **pgvector** | Provides the `vector` type and HNSW index | `SELECT '[1,2,3]'::vector;` |
-| pgTAP | Test framework for schema validation | `pg_prove --version` |
-| pg_prove | pgTAP test runner | comes with pgTAP |
-| Node.js + npm | Runs the helper scripts | `node --version` |
+| Tool              | Why                                       | Check                       |
+| ----------------- | ----------------------------------------- | --------------------------- |
+| PostgreSQL (v14+) | Runs the test database                    | `psql --version`            |
+| **pgvector**      | Provides the `vector` type and HNSW index | `SELECT '[1,2,3]'::vector;` |
+| pgTAP             | Test framework for schema validation      | `pg_prove --version`        |
+| pg_prove          | pgTAP test runner                         | comes with pgTAP            |
+| Node.js + npm     | Runs the helper scripts                   | `node --version`            |
 
 ### Easiest setup — Docker (Postgres + pgvector preinstalled)
 
@@ -29,11 +29,13 @@ docker run --name incident-pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 -d pgve
 ### Installing pgvector manually
 
 **macOS (Homebrew):**
+
 ```bash
 brew install pgvector
 ```
 
 **Ubuntu / Debian:**
+
 ```bash
 sudo apt-get install postgresql-16-pgvector   # match your postgres version
 ```
@@ -85,15 +87,15 @@ The first run **fails most tests** — the schema is broken. Fix it until all 20
 
 ## What the Tests Check
 
-| Category | Tests | What they check |
-|----------|-------|-----------------|
-| Table existence | 2 | `incidents` and `incident_chunks` exist |
-| Column types | 7 | `id`/`incident_id`/`team_id` are BIGINT, `embedding` is `vector(1536)` (not TEXT), `created_at` is TIMESTAMPTZ |
-| NOT NULL | 6 | `incident_id`, `chunk_text`, `embedding`, `team_id`, `severity`, `created_at` are required |
-| Foreign key | 1 | `incident_chunks.incident_id` references `incidents.id` |
-| Indexes | 2 | HNSW ANN index on `embedding`; B-tree index on `incident_id` |
-| Rejected shape | 1 | `incidents.embedding` column is gone |
-| ON DELETE CASCADE | 1 | deleting an incident removes its chunks |
+| Category          | Tests | What they check                                                                                                |
+| ----------------- | ----- | -------------------------------------------------------------------------------------------------------------- |
+| Table existence   | 2     | `incidents` and `incident_chunks` exist                                                                        |
+| Column types      | 7     | `id`/`incident_id`/`team_id` are BIGINT, `embedding` is `vector(1536)` (not TEXT), `created_at` is TIMESTAMPTZ |
+| NOT NULL          | 6     | `incident_id`, `chunk_text`, `embedding`, `team_id`, `severity`, `created_at` are required                     |
+| Foreign key       | 1     | `incident_chunks.incident_id` references `incidents.id`                                                        |
+| Indexes           | 2     | HNSW ANN index on `embedding`; B-tree index on `incident_id`                                                   |
+| Rejected shape    | 1     | `incidents.embedding` column is gone                                                                           |
+| ON DELETE CASCADE | 1     | deleting an incident removes its chunks                                                                        |
 
 ---
 
@@ -133,6 +135,7 @@ Hybrid retrieval filters by team and severity alongside the similarity ranking. 
 Delete the `ALTER TABLE incidents ADD COLUMN embedding TEXT;` line. One embedding per incident cannot represent a long, multi-paragraph description — you need multiple chunks per incident, each its own vector. That is exactly why `incident_chunks` exists (one-to-many from `incidents`).
 
 **Hint 7 — Add both indexes.**
+
 ```sql
 CREATE INDEX idx_incident_chunks_embedding
   ON incident_chunks USING hnsw (embedding vector_cosine_ops);
@@ -184,6 +187,7 @@ npm test
 Once all 20 tests pass:
 
 1. Commit to a branch called `retrieval-schema-repair`:
+
 ```bash
 git checkout -b retrieval-schema-repair
 git add migrations/001_retrieval_schema.sql README.md
@@ -196,16 +200,19 @@ git commit -m "fix: repair the incident retrieval schema to match the spec"
 ## Retrieval-Model Decisions
 
 ### Decision 1: [Embedding storage decision]
+
 Spec said: ...
 Schema decided: ...
 Reason: ...
 
 ### Decision 2: [ON DELETE decision]
+
 Spec said: ...
 Schema decided: ...
 Reason: ...
 
 ### Decision 3: [Filter-metadata / denormalisation decision]
+
 Spec said: ...
 Schema decided: ...
 Reason: ...
@@ -213,12 +220,14 @@ Reason: ...
 ## Rejected Shape
 
 ### Shape: [name what you removed or rejected]
+
 What it was: ...
 Why rejected: ...
 What would break: ...
 ```
 
 3. Push and open a PR:
+
 ```bash
 git push origin retrieval-schema-repair
 ```
@@ -250,3 +259,39 @@ incident-retrieval-repair/
 ├── README.md                      ← this file — update with your decisions
 └── package.json                   ← npm scripts — do not edit
 ```
+
+## Retrieval-Model Decisions
+
+### Decision 1: Embedding Storage Decision
+
+**Spec said:** Each incident chunk must have a 1,536-dimensional embedding stored using the pgvector type.
+
+**Schema decided:** Used `vector(1536) NOT NULL` in the `incident_chunks` table.
+
+**Reason:** pgvector supports vector similarity operations directly in PostgreSQL. Storing embeddings as vectors allows efficient similarity searches using the HNSW index. Each chunk has its own embedding because different parts of an incident can contain different information.
+
+### Decision 2: ON DELETE Decision
+
+**Spec said:** Every incident chunk must reference an existing incident with `ON DELETE CASCADE`.
+
+**Schema decided:** Used `BIGINT NOT NULL REFERENCES incidents(id) ON DELETE CASCADE`.
+
+**Reason:** Chunks are derived data and have no independent meaning without their original incident. When an incident is deleted, its associated chunks should automatically be deleted to prevent orphaned records.
+
+### Decision 3: Filter-Metadata / Denormalisation Decision
+
+**Spec said:** Each incident chunk must contain `team_id BIGINT NOT NULL` and `severity TEXT NOT NULL`.
+
+**Schema decided:** Added both columns directly to `incident_chunks`.
+
+**Reason:** These columns duplicate metadata from the authoritative `incidents` table. This denormalisation allows retrieval queries to filter chunks by team and severity without requiring an additional join, making hybrid retrieval more efficient.
+
+## Rejected Shape
+
+### Shape: Single Embedding Per Incident
+
+**What it was:** A single `embedding TEXT` column added directly to the `incidents` table.
+
+**Why rejected:** An incident description can contain multiple paragraphs and different pieces of information. A single embedding represents the entire description as one vector, losing the ability to retrieve individual relevant sections independently.
+
+**What would break:** Chunk-level retrieval granularity would be lost. The system could not independently identify and retrieve the most relevant sections of an incident. This would reduce the precision of similarity searches and make it harder to surface the three most relevant past incidents and their resolutions.
